@@ -55,7 +55,9 @@ async function loadPicture(): Promise<void> {
   const fileList = Object.assign([file], { item: (i: number) => fileList[i] ?? null });
   Object.defineProperty(picker, "files", { get: () => fileList, configurable: true });
   picker.dispatchEvent(new Event("change", { bubbles: true }));
-  await new Promise((r) => setTimeout(r, 300));
+  await vi.waitFor(() => {
+    expect(picker.getAttribute("data-image-ready")).toBe("true");
+  });
 }
 
 // ─── clearPostForm ────────────────────────────────────────────────────────────
@@ -134,15 +136,50 @@ describe("form submit — SW routing", () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 500));
 
-    const postCall = fetchSpy.mock.calls.find((c) => {
-      try {
-        const { hostname } = new URL(String(c[0]));
-        return hostname === "cloudfunctions.net" || hostname.endsWith(".cloudfunctions.net");
-      } catch {
-        return false;
-      }
-    });
+    const postCall = fetchSpy.mock.calls.find(
+      (c) => c[0] === "http://localhost:1340/posts" && c[1]?.method === "POST",
+    );
     expect(postCall).toBeDefined();
+    const body = postCall?.[1].body as FormData;
+    expect(body.get("title")).toBe("Test Post");
+    expect(body.get("location")).toBe("Tokyo, JP");
+    expect(body.get("file")).toBeTruthy();
+    expect(body.get("rawLocationLat")).toBe("0");
+    expect(body.get("rawLocationLng")).toBe("0");
+    expect(typeof body.get("id")).toBe("string");
+  });
+
+  it("shows the API error when the upload is rejected", async () => {
+    Object.defineProperty(globalThis.navigator, "serviceWorker", {
+      value: {
+        getRegistration: vi.fn().mockResolvedValue(undefined),
+        addEventListener: vi.fn(),
+      },
+      configurable: true,
+      writable: true,
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Only JPEG, PNG, and WebP images are allowed" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe(
+        "Only JPEG, PNG, and WebP images are allowed",
+      );
+    });
+    expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    const postsCalls = fetchSpy.mock.calls.filter(
+      (call) => call[0] === "http://localhost:1340/posts" && call[1]?.method !== "POST",
+    );
+    expect(postsCalls).toHaveLength(0);
   });
 
   it("calls sync.register (SyncManager path) when SW is active", async () => {
@@ -226,6 +263,24 @@ describe("loadDataAndUpdate", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("renders cards from the API's JSON array", async () => {
+    const data = [
+      { image: "http://example.com/img.jpg", title: "Network Post", location: "London, UK" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(data), { status: 200 })),
+    );
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Network Post");
+    expect(cards[0].textContent).toContain("London, UK");
+    expect(document.getElementById("feed-status")!.hidden).toBe(true);
   });
 
   it("renders cards from a successful network response", async () => {

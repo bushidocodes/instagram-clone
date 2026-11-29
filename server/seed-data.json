@@ -1,0 +1,26 @@
+[
+  {
+    "id": "seed-sf-boat",
+    "title": "Sailboats at the pier",
+    "location": "San Francisco, CA",
+    "image": "/src/images/sf-boat.jpg",
+    "rawLocation": { "lat": "37.8086", "lng": "-122.4098" },
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  {
+    "id": "seed-downtown",
+    "title": "A walk downtown",
+    "location": "San Francisco, CA",
+    "image": "/src/images/main-image.jpg",
+    "rawLocation": { "lat": "37.7879", "lng": "-122.4075" },
+    "createdAt": "2024-01-02T00:00:00.000Z"
+  },
+  {
+    "id": "seed-waterfront",
+    "title": "Evening on the waterfront",
+    "location": "San Francisco, CA",
+    "image": "/src/images/main-image-lg.jpg",
+    "rawLocation": null,
+    "createdAt": "2024-01-03T00:00:00.000Z"
+  }
+]

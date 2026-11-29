@@ -8,20 +8,20 @@ You need [Node.js](https://nodejs.org) and [pnpm](https://pnpm.io) installed on 
 
 Once Node.js and pnpm are installed, open your command prompt or terminal and **navigate into this project folder**. There, run `pnpm install` to install all required dependencies.
 
-Finally, run `pnpm dev` to start the development server and visit [localhost:1338](http://localhost:1338) to see the running application.
+Finally, run `pnpm start:dev` to start the UI and the API together. Visit [localhost:1338](http://localhost:1338) to see the app. The API listens on [localhost:1340](http://localhost:1340).
+
+`pnpm dev` starts only the UI. `pnpm serve:api` starts only the API. If the API is not running, the feed falls back to two sample cards.
 
 # Configuration
 
-The app ships with sensible defaults pointing at the original `pwagram-439bb`
-Firebase project, so it runs without any setup. To point a fork at your own
-Firebase backend, override the coordinates via environment variables — none of
-these are secrets except `VAPID_PRIVATE_KEY`:
+No setup is required. Copy `.env.example` to `.env` only when you want to change a default. `VITE_*` values are baked into the client and are public. `VAPID_PRIVATE_KEY` is the only secret.
 
-- **Frontend** — copy `.env.example` to `.env` and set `VITE_VAPID_PUBLIC_KEY`,
-  `VITE_FIREBASE_DATABASE_URL`, and `VITE_FIREBASE_FUNCTIONS_URL`. Vite reads
-  these at build time.
-- **Cloud Functions** — copy `functions/.env.example` to `functions/.env` and
-  set the VAPID key pair and Firebase project coordinates. The Firebase CLI
-  loads this file automatically.
+- `VITE_API_SERVER` — base URL for posts and push subscriptions. Default `http://localhost:1340`.
+- `PORT` — API port. Default `1340` (not 1337 or 1338).
+- `DATABASE_PATH` — SQLite file. Leave unset for an in-memory database that reseeds on every start.
+- `UPLOADS_PATH` — where uploaded images are stored. Default `server/uploads`. They are served by the API.
+- `CORS_ORIGIN` — comma-separated browser origins. Leave unset locally to allow any origin.
+- Sharing is limited to 30 posts a minute from one IP. Past that, the API answers 429 and does not save the image.
+- `VITE_VAPID_PUBLIC_KEY`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` — Web Push. If the private key is missing, a new post is still saved and push is skipped.
 
 Generate a VAPID key pair with `npx web-push generate-vapid-keys`.

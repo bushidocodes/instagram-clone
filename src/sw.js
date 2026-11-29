@@ -37,8 +37,9 @@ registerRoute(
   }),
 );
 
-// Firebase posts — network first; on success, sync result into IDB so the
-// browser-side cache-then-network pattern in feed.js sees fresh data.
+// API posts — network first, and only for GET. POST /posts is the upload and
+// must not be written into the posts store. On success, sync the result into
+// IDB so the page can fall back to it when the API is unreachable.
 registerRoute(
   ({ url }) => url.href === POSTS_URL,
   async ({ event }) => {
@@ -46,10 +47,17 @@ registerRoute(
       const res = await fetch(event.request);
       if (res.ok) {
         const data = await res.clone().json();
+        const items = Array.isArray(data)
+          ? data
+          : data && typeof data === "object"
+            ? Object.values(data)
+            : [];
         const db = await dbPromise;
         const tx = db.transaction("posts", "readwrite");
         await tx.store.clear();
-        for (const item of Object.values(data)) tx.store.put(item);
+        for (const item of items) {
+          if (item && typeof item === "object" && item.id) tx.store.put(item);
+        }
         await tx.done;
       }
       return res;

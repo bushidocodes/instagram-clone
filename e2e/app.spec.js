@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./api-server.mjs";
 
 test("feed page loads with PWAGram title and FAB button", async ({ page }) => {
   await page.goto("/");
@@ -33,26 +34,22 @@ test("no console errors on feed page", async ({ page }) => {
   const errors = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") {
-      // Ignore known non-fatal network errors from external/backend services
-      // that are unavailable in the headless test environment (Firebase data
-      // fetch, Cloud Functions, service-worker registration).
-      const KNOWN_NON_FATAL_URLS = ["firebaseio.com", "cloudfunctions.net", "sw.js"];
+      // Fonts are optional and may be blocked in CI. Service-worker noise is
+      // not a failed post load. The local API is not on this list.
       const sourceUrl = msg.location().url || "";
-      if (KNOWN_NON_FATAL_URLS.some((pattern) => sourceUrl.includes(pattern))) return;
+      const knownNoise = ["fonts.googleapis.com", "fonts.gstatic.com", "sw.js"];
+      if (knownNoise.some((pattern) => sourceUrl.includes(pattern))) return;
 
       const text = msg.text();
-      const KNOWN_NON_FATAL_TEXT = [
-        "ServiceWorker",
-        "service-worker",
-        "Failed to load resource", // generic network 404/error from external URLs
-      ];
-      if (KNOWN_NON_FATAL_TEXT.some((pattern) => text.includes(pattern))) return;
+      if (text.includes("ServiceWorker") || text.includes("service-worker")) return;
 
       errors.push(text);
     }
   });
   await page.goto("/");
-  // Wait for the page to settle
+  await expect(
+    page.locator("#shared-moments").getByText("Evening on the waterfront"),
+  ).toBeVisible();
   await page.waitForLoadState("networkidle");
   expect(errors).toHaveLength(0);
 });

@@ -1,3 +1,10 @@
+packages:
+  - "."
+  - "server"
+
+allowBuilds:
+  esbuild: true
+
 overrides:
   undici: ">=7.29.0 <8.0.0"
   # workbox-build 7.4.1 depends on glob ^11, which locks minimatch 10.x.
