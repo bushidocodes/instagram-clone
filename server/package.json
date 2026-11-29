@@ -1,0 +1,28 @@
+{
+  "name": "pwagram-api",
+  "private": true,
+  "version": "1.0.0",
+  "description": "PWAGram API — a small Express + SQLite backend for posts and push subscriptions",
+  "type": "module",
+  "main": "app.ts",
+  "scripts": {
+    "start": "tsx app.ts",
+    "dev": "tsx watch app.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "express": "^5.3.0",
+    "morgan": "^1.12.1",
+    "tsx": "^4.23.15",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/busboy": "^1.5.4",
+    "@types/express": "^5.0.6",
+    "@types/morgan": "^1.9.10",
+    "@types/node": "^22.19.7",
+    "@types/web-push": "^3.6.4",
+    "typescript": "^7.0.2"
+  }
+}

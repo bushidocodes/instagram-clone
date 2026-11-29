@@ -134,15 +134,17 @@ describe("form submit — SW routing", () => {
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 500));
 
-    const postCall = fetchSpy.mock.calls.find((c) => {
-      try {
-        const { hostname } = new URL(String(c[0]));
-        return hostname === "cloudfunctions.net" || hostname.endsWith(".cloudfunctions.net");
-      } catch {
-        return false;
-      }
-    });
+    const postCall = fetchSpy.mock.calls.find(
+      (c) => c[0] === "http://localhost:1340/posts" && c[1]?.method === "POST",
+    );
     expect(postCall).toBeDefined();
+    const body = postCall?.[1].body as FormData;
+    expect(body.get("title")).toBe("Test Post");
+    expect(body.get("location")).toBe("Tokyo, JP");
+    expect(body.get("file")).toBeTruthy();
+    expect(body.get("rawLocationLat")).toBe("0");
+    expect(body.get("rawLocationLng")).toBe("0");
+    expect(typeof body.get("id")).toBe("string");
   });
 
   it("calls sync.register (SyncManager path) when SW is active", async () => {
@@ -226,6 +228,24 @@ describe("loadDataAndUpdate", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("renders cards from the API's JSON array", async () => {
+    const data = [
+      { image: "http://example.com/img.jpg", title: "Network Post", location: "London, UK" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(data), { status: 200 })),
+    );
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Network Post");
+    expect(cards[0].textContent).toContain("London, UK");
+    expect(document.getElementById("feed-status")!.hidden).toBe(true);
   });
 
   it("renders cards from a successful network response", async () => {

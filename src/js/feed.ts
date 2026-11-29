@@ -245,9 +245,8 @@ function createCards(cards: PostCard[]) {
   cards.forEach((card) => createCard(card));
 }
 
-// Sample moments bundled with the app. Used only when the live Firebase feed
-// cannot be reached *and* there is nothing in IDB — we do not provision a
-// cloud project just to populate the demo.
+// Sample moments bundled with the app. Used only when the local API cannot be
+// reached *and* there is nothing in IDB.
 export const FALLBACK_POSTS: PostCard[] = [
   {
     image: "/src/images/sf-boat.jpg",
@@ -285,8 +284,14 @@ async function readCachedPosts(): Promise<PostCard[]> {
   }
 }
 
-// Prefer the live feed, then IDB, then a small local sample so a 404/offline
-// demo still shows something rather than a blank page.
+function postsFromPayload(data: unknown): PostCard[] {
+  if (Array.isArray(data)) return data as PostCard[];
+  if (data && typeof data === "object") return Object.values(data as Record<string, PostCard>);
+  return [];
+}
+
+// Prefer the live feed, then IDB, then a small local sample so a down API or
+// an offline demo still shows something rather than a blank page.
 export async function loadDataAndUpdate(): Promise<void> {
   const cachedPromise = readCachedPosts();
 
@@ -296,8 +301,7 @@ export async function loadDataAndUpdate(): Promise<void> {
     if (!res.ok) {
       network = { ok: false };
     } else {
-      const data = (await res.json()) as Record<string, PostCard> | null;
-      network = { ok: true, posts: data ? Object.values(data) : [] };
+      network = { ok: true, posts: postsFromPayload(await res.json()) };
     }
   } catch {
     network = { ok: false };
