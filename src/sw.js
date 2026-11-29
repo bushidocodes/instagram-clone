@@ -3,9 +3,9 @@ import { ExpirationPlugin } from "workbox-expiration";
 import { matchPrecache, precacheAndRoute } from "workbox-precaching";
 import { registerRoute, setCatchHandler } from "workbox-routing";
 import { CacheFirst } from "workbox-strategies";
-import { POSTS_URL, STORE_POST_DATA_URL } from "./js/config.js";
 import { dbPromise } from "./js/db.js";
 import { notificationOpenPath } from "./js/notification-url.js";
+import { syncQueuedPosts } from "./js/sync-posts.js";
 
 // Injected by vite-plugin-pwa at build time ([] in dev)
 precacheAndRoute(self.__WB_MANIFEST);
@@ -25,35 +25,10 @@ registerRoute(
   }),
 );
 
-// API posts — network first, and only for GET. POST /posts is the upload and
-// must not be written into the posts store. On success, sync the result into
-// IDB so the page can fall back to it when the API is unreachable.
-registerRoute(
-  ({ url }) => url.href === POSTS_URL,
-  async ({ event }) => {
-    try {
-      const res = await fetch(event.request);
-      if (res.ok) {
-        const data = await res.clone().json();
-        const items = Array.isArray(data)
-          ? data
-          : data && typeof data === "object"
-            ? Object.values(data)
-            : [];
-        const db = await dbPromise;
-        const tx = db.transaction("posts", "readwrite");
-        await tx.store.clear();
-        for (const item of items) {
-          if (item && typeof item === "object" && item.id) tx.store.put(item);
-        }
-        await tx.done;
-      }
-      return res;
-    } catch {
-      return Response.error();
-    }
-  },
-);
+// The page writes the posts store after a response parses (see feed.ts). This
+// worker does not: a cache update here used to clear the store before the body
+// was known to be valid, and any throw became Response.error(), which the page
+// treats as an outage.
 
 // Offline fallbacks
 setCatchHandler(async ({ event }) => {
@@ -68,25 +43,9 @@ setCatchHandler(async ({ event }) => {
 
 // ─── Background Sync ─────────────────────────────────────────────────────────
 
-const UPLOAD_POSTS_URL = STORE_POST_DATA_URL;
-
 async function syncNewPosts() {
   const db = await dbPromise;
-  const posts = await db.getAll("sync-posts");
-  await Promise.all(
-    posts.map(async (post) => {
-      const postData = new FormData();
-      postData.append("id", post.id);
-      postData.append("title", post.title);
-      postData.append("location", post.location);
-      postData.append("rawLocationLat", post.rawLocation.lat);
-      postData.append("rawLocationLng", post.rawLocation.lng);
-      postData.append("file", post.picture, `${post.id}.png`);
-      const res = await fetch(UPLOAD_POSTS_URL, { method: "POST", body: postData });
-      if (!res.ok) throw new Error(res.statusText);
-      await db.delete("sync-posts", post.id);
-    }),
-  );
+  await syncQueuedPosts(db);
   // Notify all open clients to refresh the feed
   const allClients = await clients.matchAll();
   for (const client of allClients) {

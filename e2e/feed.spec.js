@@ -194,6 +194,9 @@ test("a non-image file is rejected with the API error and no post is created", a
   const toast = page.locator("#confirmation-toast");
   await expect(toast).toBeVisible();
   await expect(toast).toContainText("Only JPEG, PNG, and WebP images are allowed");
+  await expect(page.locator("#create-post")).toBeVisible();
+  await expect(page.locator("#title")).toHaveValue("Not a photo");
+  await expect(page.locator("#location")).toHaveValue("Oakland, CA");
   await expect(page.locator("#shared-moments").getByText("Not a photo")).toHaveCount(0);
 
   const posts = await postsFromApi(page.request);
@@ -226,6 +229,9 @@ test("an oversized file is rejected with the API error and no post is created", 
     const toast = page.locator("#confirmation-toast");
     await expect(toast).toBeVisible();
     await expect(toast).toContainText("File is too large");
+    await expect(page.locator("#create-post")).toBeVisible();
+    await expect(page.locator("#title")).toHaveValue("Too big");
+    await expect(page.locator("#location")).toHaveValue("Oakland, CA");
     await expect(page.locator("#shared-moments").getByText("Too big")).toHaveCount(0);
 
     const posts = await postsFromApi(page.request);
@@ -233,6 +239,81 @@ test("an oversized file is rejected with the API error and no post is created", 
     expect(await readdir(api.uploadsDir)).toEqual([]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a 400 from the API keeps the form and shows an error", async ({ page }) => {
+  await page.route("**/posts", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    return route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "Title and location are required" }),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#shared-moments .shared-moment-card")).toHaveCount(3);
+
+  await openShareForm(page);
+  await chooseImage(page, PHOTO);
+  await page.locator("#title").fill("Kept title");
+  await page.locator("#location").fill("Kept place");
+
+  const posted = page.waitForResponse(
+    (response) => response.url().endsWith("/posts") && response.request().method() === "POST",
+  );
+  await page.locator("#post-btn").click();
+  expect((await posted).status()).toBe(400);
+
+  const toast = page.locator("#confirmation-toast");
+  await expect(toast).toBeVisible();
+  await expect(toast).toContainText("Title and location are required");
+  await expect(page.locator("#create-post")).toBeVisible();
+  await expect(page.locator("#title")).toHaveValue("Kept title");
+  await expect(page.locator("#location")).toHaveValue("Kept place");
+  await expect(page.locator("#image-picker")).toHaveAttribute("data-image-ready", "true");
+
+  const posts = await postsFromApi(page.request);
+  expect(posts).toHaveLength(3);
+});
+
+test("an empty feed shows that there are no moments yet", async ({ page }) => {
+  await page.route("**/posts", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: "[]",
+    });
+  });
+
+  await page.goto("/");
+
+  const status = page.locator("#feed-status");
+  await expect(status).toBeVisible();
+  await expect(status).toContainText("No moments yet");
+  await expect(status).toHaveAttribute("data-kind", "empty");
+  await expect(page.locator("#shared-moments .shared-moment-card")).toHaveCount(0);
+});
+
+test("the first visit stores the feed before the service worker controls the page", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL: "http://127.0.0.1:1338",
+    serviceWorkers: "allow",
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto("/");
+    await expect(
+      page.locator("#shared-moments").getByText("Evening on the waterfront"),
+    ).toBeVisible();
+    await expect.poll(() => cachedPostCount(page)).toBe(3);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull();
+  } finally {
+    await context.close();
   }
 });
 
@@ -247,7 +328,8 @@ test("after the feed has loaded, going offline still shows those moments", async
     const feed = page.locator("#shared-moments");
     await expect(feed.getByText("Sailboats at the pier")).toBeVisible();
     // The worker does not control the page that registered it. One online
-    // reload lets it cache the feed, which is what a later offline visit reads.
+    // reload lets it take control, which is what a later offline visit needs
+    // in order to serve the app shell. The posts themselves are cached by the page.
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload();
     await expect(feed.getByText("Evening on the waterfront")).toBeVisible();

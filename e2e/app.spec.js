@@ -30,6 +30,38 @@ test("Feed→Help navigation via header nav link", async ({ page }) => {
   await expect(heading).toBeVisible();
 });
 
+test("camera preview is inline and the capture canvas is 320 by 240", async ({ page }) => {
+  await page.goto("/");
+  const video = page.locator("#player");
+  await expect(video).toHaveJSProperty("playsInline", true);
+  await expect(video).toHaveJSProperty("muted", true);
+  const canvas = page.locator("#canvas");
+  await expect(canvas).toHaveJSProperty("width", 320);
+  await expect(canvas).toHaveJSProperty("height", 240);
+});
+
+test("offline fallback is a static page with a link home", async ({ page }) => {
+  const failed = [];
+  page.on("response", (response) => {
+    const url = response.url();
+    if (
+      response.status() >= 400 &&
+      url.startsWith("http://127.0.0.1:1338") &&
+      !url.endsWith("/favicon.ico")
+    ) {
+      failed.push(`${response.status()} ${url}`);
+    }
+  });
+
+  await page.goto("/fallback.html");
+  await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+  const home = page.locator('a[href="/"]');
+  await expect(home).toBeVisible();
+  const viewport = await page.locator('meta[name="viewport"]').getAttribute("content");
+  expect(viewport ?? "").not.toContain("user-scalable=no");
+  expect(failed).toEqual([]);
+});
+
 test("no console errors on feed page", async ({ page }) => {
   const errors = [];
   page.on("console", (msg) => {

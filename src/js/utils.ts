@@ -16,6 +16,40 @@ export async function deleteItems(storeName: string): Promise<void> {
   return (await dbPromise).clear(storeName);
 }
 
+/**
+ * Replace every record in a store. The clear and the puts share one
+ * transaction, and a failure aborts it, so a bad record cannot leave the
+ * store empty.
+ */
+export async function replaceItems(storeName: string, items: readonly unknown[]): Promise<void> {
+  const db = await dbPromise;
+  const tx = db.transaction(storeName, "readwrite");
+  const done = tx.done.then(
+    () => undefined,
+    () => undefined,
+  );
+  try {
+    const pending: Promise<unknown>[] = [];
+    const track = (request: Promise<unknown>) => {
+      pending.push(request);
+      // Swallow the request's own rejection when we abort before awaiting it.
+      request.catch(() => undefined);
+    };
+    track(tx.store.clear());
+    for (const item of items) track(tx.store.put(item));
+    track(tx.done);
+    await Promise.all(pending);
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      // The transaction already aborted or finished.
+    }
+    await done;
+    throw error;
+  }
+}
+
 export async function deleteItem(storeName: string, id: IDBKeyRange | IDBValidKey): Promise<void> {
   return (await dbPromise).delete(storeName, id);
 }

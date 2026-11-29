@@ -8,6 +8,7 @@ import {
   deleteItems,
   getItem,
   getItems,
+  replaceItems,
   urlBase64ToUint8Array,
   writeItem,
 } from "./utils.js";
@@ -131,6 +132,31 @@ describe("IDB CRUD (posts store)", () => {
     await deleteItem("posts", "cycle-1");
     const afterDelete = await getItems("posts");
     expect(afterDelete).toHaveLength(0);
+  });
+});
+
+describe("replaceItems", () => {
+  beforeEach(async () => {
+    await deleteItems("posts");
+  });
+
+  it("replaces every record in one transaction", async () => {
+    await writeItem("posts", { id: "old", title: "Old" });
+    await replaceItems("posts", [
+      { id: "b", title: "B" },
+      { id: "a", title: "A" },
+    ]);
+    const items = (await getItems("posts")) as Array<{ id: string }>;
+    expect(items.map((item) => item.id).sort()).toEqual(["a", "b"]);
+  });
+
+  it("does not clear the store when a record has no id", async () => {
+    await writeItem("posts", { id: "keep", title: "Keep" });
+    await expect(
+      replaceItems("posts", [{ id: "ok", title: "Ok" }, { title: "missing id" }]),
+    ).rejects.toThrow();
+    const items = (await getItems("posts")) as Array<{ id: string; title: string }>;
+    expect(items).toEqual([expect.objectContaining({ id: "keep", title: "Keep" })]);
   });
 });
 

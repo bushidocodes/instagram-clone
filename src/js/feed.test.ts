@@ -117,18 +117,17 @@ describe("form submit — SW routing", () => {
     await loadPicture();
     (document.getElementById("title") as HTMLInputElement).value = "Test Post";
     (document.getElementById("location") as HTMLInputElement).value = "Tokyo, JP";
+    document.getElementById("toast-message")!.textContent = "";
+    document.getElementById("confirmation-toast")!.classList.remove("visible");
+    (document.getElementById("create-post") as HTMLElement).style.display = "block";
+    await deleteItems("sync-posts");
     vi.stubGlobal("alert", vi.fn());
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    // Undo any navigator.serviceWorker injection
-    Object.defineProperty(globalThis.navigator, "serviceWorker", {
-      value: undefined,
-      configurable: true,
-      writable: true,
-    });
+    Reflect.deleteProperty(globalThis.navigator, "serviceWorker");
   });
 
   it("calls fetch (submitPost path) when no active SW registration", async () => {
@@ -152,6 +151,7 @@ describe("form submit — SW routing", () => {
     expect(body.get("rawLocationLat")).toBe("0");
     expect(body.get("rawLocationLng")).toBe("0");
     expect(typeof body.get("id")).toBe("string");
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("");
   });
 
   it("shows the API error when the upload is rejected", async () => {
@@ -181,10 +181,63 @@ describe("form submit — SW routing", () => {
       );
     });
     expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
     const postsCalls = fetchSpy.mock.calls.filter(
       (call) => call[0] === "http://localhost:1340/posts" && call[1]?.method !== "POST",
     );
     expect(postsCalls).toHaveLength(0);
+  });
+
+  it("a 500 leaves the title filled and does not show the sync toast", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "Internal Server Error" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe("Internal Server Error");
+    });
+    expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    expect(document.getElementById("toast-message")!.textContent).not.toBe(
+      "Your Post was saved for syncing!",
+    );
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(await getItems("sync-posts")).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 400));
+    expect((document.getElementById("create-post") as HTMLElement).style.display).not.toBe("none");
+  });
+
+  it("a rejected fetch leaves the title filled and does not promise a later sync", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe(
+        "Could not share that moment.",
+      );
+    });
+    expect(document.getElementById("toast-message")!.textContent).not.toBe(
+      "Your Post was saved for syncing!",
+    );
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
+    expect(await getItems("sync-posts")).toHaveLength(0);
   });
 
   it("calls sync.register (SyncManager path) when SW is active", async () => {
@@ -338,6 +391,79 @@ describe("loadDataAndUpdate", () => {
     expect(status.dataset.kind).toBe("empty");
   });
 
+  it("treats a null feed as empty and replaces the cache with that empty list", async () => {
+    await writeItem("posts", {
+      id: "old",
+      image: "http://example.com/old.jpg",
+      title: "Old Post",
+      location: "Paris, FR",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response("null", { status: 200, headers: { "Content-Type": "application/json" } }),
+        ),
+    );
+
+    await loadDataAndUpdate();
+
+    expect(document.querySelectorAll("#shared-moments .shared-moment-card")).toHaveLength(0);
+    const status = document.getElementById("feed-status")!;
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toMatch(/no moments yet/i);
+    expect(status.dataset.kind).toBe("empty");
+    expect(status.textContent).not.toMatch(/unavailable/i);
+    expect(await getItems("posts")).toEqual([]);
+  });
+
+  it("seeds the offline cache from a live feed and skips records without an id", async () => {
+    await writeItem("posts", {
+      id: "stale",
+      image: "http://example.com/stale.jpg",
+      title: "Stale Post",
+      location: "Rome, IT",
+    });
+    const data = [
+      { id: "p1", image: "http://example.com/a.jpg", title: "Kept", location: "London, UK" },
+      { image: "http://example.com/b.jpg", title: "No id", location: "Paris, FR" },
+      { id: "", image: "http://example.com/c.jpg", title: "Blank id", location: "Oslo, NO" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(data), { status: 200 })),
+    );
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("Kept");
+    const cached = (await getItems("posts")) as Array<{ id: string; title: string }>;
+    expect(cached.map((post) => post.id)).toEqual(["p1"]);
+    expect(cached[0].title).toBe("Kept");
+  });
+
+  it("keeps cached posts when a 200 body is not valid JSON", async () => {
+    await writeItem("posts", {
+      id: "c1",
+      image: "http://example.com/cached.jpg",
+      title: "Cached Post",
+      location: "Berlin, DE",
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not-json", { status: 200 })));
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Cached Post");
+    expect((await getItems("posts")) as Array<{ id: string }>).toEqual([
+      expect.objectContaining({ id: "c1", title: "Cached Post" }),
+    ]);
+  });
+
   it("shows sample moments and an error status when the live feed 404s and IDB is empty", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not found", { status: 404 })));
 
@@ -471,6 +597,164 @@ describe("card image backgrounds", () => {
     expect(areas[0].style.backgroundImage).toBe("");
     expect(areas[1].style.backgroundImage).toContain("/src/images/sf-boat.jpg");
     vi.unstubAllGlobals();
+  });
+});
+
+describe("camera capture", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearPostForm();
+    const video = document.getElementById("player") as HTMLVideoElement;
+    video.srcObject = null;
+    video.style.display = "";
+    (document.getElementById("canvas") as HTMLCanvasElement).style.display = "";
+    (document.getElementById("capture-btn") as HTMLButtonElement).style.display = "";
+  });
+
+  function stubCamera(width: number, height: number) {
+    const video = document.getElementById("player") as HTMLVideoElement;
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => width });
+    Object.defineProperty(video, "videoHeight", { configurable: true, get: () => height });
+    const stop = vi.fn();
+    video.srcObject = { getVideoTracks: () => [{ stop }] } as unknown as MediaStream;
+    return { video, stop };
+  }
+
+  it("does not draw or stop the camera when no frame is available yet", () => {
+    const { video, stop } = stubCamera(0, 480);
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    const drawImage = vi.fn();
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(canvas, "toDataURL").mockReturnValue("data:image/png;base64,YQ==");
+
+    video.style.display = "block";
+    (document.getElementById("capture-btn") as HTMLButtonElement).style.display = "inline";
+
+    document.getElementById("capture-btn")!.click();
+
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(video.style.display).toBe("block");
+    expect((document.getElementById("capture-btn") as HTMLButtonElement).style.display).toBe(
+      "inline",
+    );
+    expect(document.getElementById("image-picker")!.hasAttribute("data-image-ready")).toBe(false);
+  });
+
+  it("draws the current frame at the canvas width and then stops the camera", () => {
+    const { video, stop } = stubCamera(640, 480);
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    canvas.width = 320;
+    const drawImage = vi.fn();
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(canvas, "toDataURL").mockReturnValue("data:image/png;base64,YQ==");
+
+    document.getElementById("capture-btn")!.click();
+
+    expect(drawImage).toHaveBeenCalledWith(video, 0, 0, 320, 240);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(video.style.display).toBe("none");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
+  });
+});
+
+describe("picked image is ready before Post", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearPostForm();
+  });
+
+  function delayToBlob() {
+    const releases: Array<(blob: Blob | null) => void> = [];
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 8, height: 8 }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      if (callback) releases.push(callback);
+    });
+    return releases;
+  }
+
+  function pickFile(name: string) {
+    const picker = document.getElementById("image-picker") as HTMLInputElement;
+    const file = new File([name], name, { type: "image/jpeg" });
+    const fileList = Object.assign([file], { item: (i: number) => fileList[i] ?? null });
+    Object.defineProperty(picker, "files", { configurable: true, get: () => fileList });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  it("posts the oriented file when Post is clicked before toBlob finishes", async () => {
+    const releases = delayToBlob();
+    pickFile("photo.jpg");
+
+    (document.getElementById("title") as HTMLInputElement).value = "Fast Post";
+    (document.getElementById("location") as HTMLInputElement).value = "Lisbon, PT";
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    releases[0](new Blob(["oriented"], { type: "image/jpeg" }));
+
+    await vi.waitFor(() => {
+      expect(fetchSpy.mock.calls.some((call) => call[1]?.method === "POST")).toBe(true);
+    });
+    const post = fetchSpy.mock.calls.find((call) => call[1]?.method === "POST");
+    const body = post?.[1].body as FormData;
+    const file = body.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect(await (file as Blob).text()).toBe("oriented");
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newest file when an earlier toBlob finishes last", async () => {
+    const releases = delayToBlob();
+    pickFile("first.jpg");
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    pickFile("second.jpg");
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+
+    releases[1](new Blob(["second"], { type: "image/jpeg" }));
+    releases[0](new Blob(["first"], { type: "image/jpeg" }));
+    await vi.waitFor(() => {
+      expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe(
+        "true",
+      );
+    });
+
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    vi.stubGlobal("alert", vi.fn());
+    (document.getElementById("title") as HTMLInputElement).value = "Latest";
+    (document.getElementById("location") as HTMLInputElement).value = "Porto, PT";
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(fetchSpy.mock.calls.some((call) => call[1]?.method === "POST")).toBe(true);
+    });
+    const post = fetchSpy.mock.calls.find((call) => call[1]?.method === "POST");
+    const body = post?.[1].body as FormData;
+    const file = body.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect(await (file as Blob).text()).toBe("second");
   });
 });
 

@@ -1,5 +1,5 @@
 import { API_SERVER, POSTS_URL, STORE_POST_DATA_URL } from "./config.js";
-import { dataURItoBlob, getItems, writeItem } from "./utils.js";
+import { dataURItoBlob, getItems, replaceItems, writeItem } from "./utils.js";
 
 declare global {
   interface Window {
@@ -34,7 +34,34 @@ function markImageReady(ready: boolean): void {
   if (ready) imagePicker.setAttribute("data-image-ready", "true");
   else imagePicker.removeAttribute("data-image-ready");
 }
+
 let picture: Blob | undefined;
+let pictureToken = 0;
+let pictureReady: Promise<void> = Promise.resolve();
+
+function settlePicture(token: number, next: Blob | undefined): void {
+  if (token !== pictureToken) return;
+  picture = next;
+  markImageReady(Boolean(next));
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), type, quality);
+  });
+}
+
+async function waitForChosenPicture(): Promise<void> {
+  let pending: Promise<void>;
+  do {
+    pending = pictureReady;
+    await pending;
+  } while (pending !== pictureReady);
+}
 
 const locationButton = document.querySelector("#location-btn") as HTMLButtonElement;
 const locationLoader = document.querySelector("#location-loader") as HTMLDivElement;
@@ -100,6 +127,10 @@ async function initializeMedia() {
 }
 
 captureButton.addEventListener("click", () => {
+  // videoWidth stays 0 until a frame arrives. Dividing by it makes the draw
+  // height Infinity, and the camera tracks used to stop only after that draw.
+  if (!videoPlayer.videoWidth) return;
+
   canvasElement.style.display = "block";
   videoPlayer.style.display = "none";
   captureButton.style.display = "none";
@@ -112,34 +143,38 @@ captureButton.addEventListener("click", () => {
     videoPlayer.videoHeight / (videoPlayer.videoWidth / canvasElement.width),
   );
   (videoPlayer.srcObject as MediaStream).getVideoTracks().forEach((track) => track.stop());
-  picture = dataURItoBlob(canvasElement.toDataURL());
-  markImageReady(true);
+  const token = ++pictureToken;
+  pictureReady = Promise.resolve();
+  settlePicture(token, dataURItoBlob(canvasElement.toDataURL()));
 });
 
-imagePicker.addEventListener("change", async (event) => {
-  const file = (event.target as HTMLInputElement).files![0];
+imagePicker.addEventListener("change", (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  const token = ++pictureToken;
+  picture = undefined;
   markImageReady(false);
-  if (!file) return;
+  if (!file) {
+    pictureReady = Promise.resolve();
+    return;
+  }
+
   // CSS background-image ignores EXIF orientation, so bake the rotation into
   // the pixels now by drawing through a canvas with imageOrientation applied.
-  try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const offscreen = document.createElement("canvas");
-    offscreen.width = bitmap.width;
-    offscreen.height = bitmap.height;
-    offscreen.getContext("2d")!.drawImage(bitmap, 0, 0);
-    offscreen.toBlob(
-      (blob) => {
-        picture = blob ?? undefined;
-        markImageReady(Boolean(picture));
-      },
-      file.type || "image/jpeg",
-      0.92,
-    );
-  } catch {
-    picture = file;
-    markImageReady(true);
-  }
+  // toBlob is async — Post waits on pictureReady instead of reading `picture` early.
+  pictureReady = (async () => {
+    let next: Blob | undefined;
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const offscreen = document.createElement("canvas");
+      offscreen.width = bitmap.width;
+      offscreen.height = bitmap.height;
+      offscreen.getContext("2d")!.drawImage(bitmap, 0, 0);
+      next = (await canvasToBlob(offscreen, file.type || "image/jpeg", 0.92)) ?? undefined;
+    } catch {
+      next = file;
+    }
+    settlePicture(token, next);
+  })();
 });
 
 let closeHideTimer: number | undefined;
@@ -334,6 +369,25 @@ function postsFromPayload(data: unknown): PostCard[] {
   return [];
 }
 
+function hasCacheId(post: unknown): post is PostCard & { id: string | number } {
+  if (!post || typeof post !== "object") return false;
+  const id = (post as { id?: unknown }).id;
+  if (typeof id === "string") return id.length > 0;
+  if (typeof id === "number") return Number.isFinite(id);
+  return false;
+}
+
+// Called only after the response parsed. Records without an id are skipped so
+// one of them cannot abort the write, and the clear shares the puts' transaction.
+async function persistPosts(posts: PostCard[]): Promise<void> {
+  if (!("indexedDB" in window)) return;
+  try {
+    await replaceItems("posts", posts.filter(hasCacheId));
+  } catch {
+    // The live feed is already decided. A cache write must not look like an outage.
+  }
+}
+
 // Prefer the live feed, then IDB, then a small local sample so a down API or
 // an offline demo still shows something rather than a blank page.
 export async function loadDataAndUpdate(): Promise<void> {
@@ -361,6 +415,7 @@ export async function loadDataAndUpdate(): Promise<void> {
     } else {
       setFeedStatus("No moments yet — tap + to share one.", "empty");
     }
+    await persistPosts(network.posts);
     return;
   }
 
@@ -378,7 +433,19 @@ export async function loadDataAndUpdate(): Promise<void> {
 
 void loadDataAndUpdate();
 
-async function submitPost() {
+const SHARE_FAILED = "Could not share that moment.";
+
+async function shareErrorMessage(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    if (typeof body?.error === "string" && body.error.trim()) return body.error;
+  } catch {
+    // The response was not JSON. The generic message still tells the user it failed.
+  }
+  return SHARE_FAILED;
+}
+
+async function submitPost(): Promise<boolean> {
   const id = new Date().toISOString();
   const postData = new FormData();
   postData.append("id", id);
@@ -391,24 +458,20 @@ async function submitPost() {
   try {
     const res = await fetch(STORE_POST_DATA_URL, { method: "POST", body: postData });
     if (!res.ok) {
-      let message = "Could not share that moment.";
-      try {
-        const body = (await res.json()) as { error?: unknown };
-        if (typeof body?.error === "string" && body.error.trim()) message = body.error;
-      } catch {
-        // The response was not JSON. The generic message still tells the user it failed.
-      }
-      showToast(message);
-      return;
+      showToast(await shareErrorMessage(res));
+      return false;
     }
-    clearPostForm();
-    loadDataAndUpdate();
   } catch {
-    // network unavailable — post will sync on reconnect via Background Sync
+    // No active worker or no SyncManager, so a sync-posts row would never be sent.
+    // Keep the draft and do not claim it will sync later.
+    showToast(SHARE_FAILED);
+    return false;
   }
+  loadDataAndUpdate();
+  return true;
 }
 
-async function submitPostViaSyncManager() {
+async function submitPostViaSyncManager(): Promise<boolean> {
   const sw = await navigator.serviceWorker.ready;
   const post = {
     id: new Date().toISOString(),
@@ -419,23 +482,32 @@ async function submitPostViaSyncManager() {
   };
   try {
     await writeItem("sync-posts", post);
-    await (sw as any).sync.register("sync-new-posts");
-    showToast("Your Post was saved for syncing!");
   } catch {
-    // sync registration failed — post remains in IDB and will retry
+    showToast(SHARE_FAILED);
+    return false;
   }
+  try {
+    await (sw as any).sync.register("sync-new-posts");
+  } catch {
+    // The post is already in sync-posts. The next visit registers this tag again.
+  }
+  showToast("Your Post was saved for syncing!");
+  return true;
 }
 
 export function clearPostForm() {
   titleInput.value = "";
   locationInput.value = "";
+  pictureToken += 1;
   picture = undefined;
+  pictureReady = Promise.resolve();
   imagePicker.value = "";
   markImageReady(false);
 }
 
 form.addEventListener("submit", async (evt) => {
   evt.preventDefault();
+  await waitForChosenPicture();
   if (titleInput.value.trim() === "" || locationInput.value.trim() === "") {
     alert("Please enter valid data!");
     return;
@@ -444,17 +516,20 @@ form.addEventListener("submit", async (evt) => {
     alert("Please capture or pick an image!");
     return;
   }
-  closeCreatePostModal();
 
   const swReg =
-    "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    "serviceWorker" in navigator && navigator.serviceWorker
+      ? await navigator.serviceWorker.getRegistration()
+      : undefined;
 
-  if (swReg?.active && "SyncManager" in window) {
-    await submitPostViaSyncManager();
-  } else {
-    await submitPost();
-  }
+  const saved =
+    swReg?.active && "SyncManager" in window
+      ? await submitPostViaSyncManager()
+      : await submitPost();
+  if (!saved) return;
+
   clearPostForm();
+  closeCreatePostModal();
 });
 
 if ("serviceWorker" in navigator) {
