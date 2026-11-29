@@ -171,41 +171,44 @@ export function createApiRouter({
 
   router.post("/posts", async (req, res) => {
     let uploads: TempUpload[] = [];
+    let reply:
+      | { status: number; body: { error: string } | { message: string; id: string } }
+      | undefined;
     try {
       const parsed = await parseMultipart(req);
       uploads = parsed.uploads;
 
       if (parsed.fileTooLarge || uploads.some((upload) => upload.truncated)) {
-        res.status(400).json({ error: "File is too large" });
+        reply = { status: 400, body: { error: "File is too large" } };
         return;
       }
       if (uploads.length === 0) {
-        res.status(400).json({ error: "No file uploaded" });
+        reply = { status: 400, body: { error: "No file uploaded" } };
         return;
       }
       if (uploads.length !== 1) {
-        res.status(400).json({ error: "Only one image can be uploaded" });
+        reply = { status: 400, body: { error: "Only one image can be uploaded" } };
         return;
       }
 
       const upload = uploads[0];
       if (!upload || !isAllowedImage(upload.type)) {
-        res.status(400).json({ error: "Only JPEG, PNG, and WebP images are allowed" });
+        reply = { status: 400, body: { error: "Only JPEG, PNG, and WebP images are allowed" } };
         return;
       }
       if (parsed.fieldsTruncated) {
-        res.status(400).json({ error: "Title or location is too long" });
+        reply = { status: 400, body: { error: "Title or location is too long" } };
         return;
       }
 
       const title = stringField(parsed.fields.title);
       const location = stringField(parsed.fields.location);
       if (!title || !location) {
-        res.status(400).json({ error: "Title and location are required" });
+        reply = { status: 400, body: { error: "Title and location are required" } };
         return;
       }
       if (title.length > MAX_TEXT_LENGTH || location.length > MAX_TEXT_LENGTH) {
-        res.status(400).json({ error: "Title or location is too long" });
+        reply = { status: 400, body: { error: "Title or location is too long" } };
         return;
       }
 
@@ -244,16 +247,19 @@ export function createApiRouter({
         }
       }
 
-      res.status(201).json({ message: "Data stored", id });
+      reply = { status: 201, body: { message: "Data stored", id } };
     } catch (err) {
       const clientError = err instanceof HttpError && err.status >= 400 && err.status < 500;
       if (!clientError) console.error("[api]", err);
-      if (res.headersSent) return;
-      res.status(clientError ? err.status : 500).json({
-        error: clientError ? err.message : "Internal Server Error",
-      });
+      reply = {
+        status: clientError ? err.status : 500,
+        body: { error: clientError ? err.message : "Internal Server Error" },
+      };
     } finally {
+      // Delete temp files before the response, so a client that just heard
+      // "saved" is not racing the cleanup.
       await unlinkAll(uploads);
+      if (reply && !res.headersSent) res.status(reply.status).json(reply.body);
     }
   });
 
