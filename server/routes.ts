@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import { notifySubscribers, type SendNotification } from "./push.ts";
 import { normalizeSubscription } from "./subscriptions.ts";
 import {
@@ -49,11 +50,23 @@ interface SubscriptionRow {
   p256dh: string;
 }
 
+/** How many new posts one IP may create per minute. */
+export const DEFAULT_POSTS_PER_MINUTE = 30;
+
+const POST_RATE_LIMIT_ERROR = "Too many posts. Try again in a minute.";
+
 export interface ApiRouterOptions {
   db: DatabaseSync;
   uploadsDir: string;
   pushEnabled: boolean;
   sendNotification: SendNotification;
+  /** Overrides {@link DEFAULT_POSTS_PER_MINUTE}. Values below 1 are ignored. */
+  postsPerMinute?: number;
+}
+
+function postsPerMinuteLimit(value: number | undefined): number {
+  if (value === undefined || !Number.isInteger(value) || value < 1) return DEFAULT_POSTS_PER_MINUTE;
+  return value;
 }
 
 function toPost(row: PostRow): PostDto {
@@ -132,8 +145,20 @@ export function createApiRouter({
   uploadsDir,
   pushEnabled,
   sendNotification,
+  postsPerMinute,
 }: ApiRouterOptions): Router {
   const router = express.Router();
+  // Mounted ahead of the upload handler so a client over the limit never writes a file.
+  const postLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: postsPerMinuteLimit(postsPerMinute),
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ error: POST_RATE_LIMIT_ERROR });
+    },
+  });
+  router.post("/posts", postLimiter);
 
   router.get("/posts", (_req, res) => {
     const rows = db

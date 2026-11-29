@@ -8,6 +8,9 @@
  *   CORS_ORIGIN     Comma-separated allowed origins.     Default: any origin
  *   VAPID_*         Web Push. No private key → posts
  *                   are saved and push is skipped.
+ *
+ * POST /posts is limited to 30 requests a minute per IP. A client that
+ * goes past that gets 429 and no file is written.
  */
 
 import { existsSync, mkdirSync } from "node:fs";
@@ -32,6 +35,8 @@ export interface CreateAppOptions {
    */
   pushEnabled?: boolean;
   sendNotification?: SendNotification;
+  /** Max POST /posts per IP per minute. Default 30. */
+  postsPerMinute?: number;
 }
 
 export interface AppContext {
@@ -102,6 +107,7 @@ export function createApp(options: CreateAppOptions = {}): AppContext {
       uploadsDir,
       pushEnabled,
       sendNotification,
+      postsPerMinute: options.postsPerMinute,
     }),
   );
   app.use((_req, res) => {

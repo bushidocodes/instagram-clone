@@ -236,6 +236,28 @@ describe("posts API", () => {
     vi.restoreAllMocks();
   });
 
+  it("stops accepting posts after the per-minute limit and writes no extra file", async () => {
+    running = await startServer({ postsPerMinute: 2 });
+    tracker = trackTempFiles();
+    const send = () =>
+      fetch(`${running.base}/posts`, {
+        method: "POST",
+        body: imageForm({ title: "Pier", location: "San Francisco" }),
+      });
+
+    expect((await send()).status).toBe(201);
+    expect((await send()).status).toBe(201);
+    const limited = await send();
+    expect(limited.status).toBe(429);
+    expect(await readError(limited)).toEqual({ error: "Too many posts. Try again in a minute." });
+    expect(limited.headers.get("access-control-allow-origin")).toBe("*");
+
+    const posts = (await (await fetch(`${running.base}/posts`)).json()) as Array<{ title: string }>;
+    expect(posts.filter((post) => post.title === "Pier")).toHaveLength(2);
+    expect(await readdir(running.uploadsDir)).toHaveLength(2);
+    for (const file of tracker.created) expect(fs.existsSync(file)).toBe(false);
+  });
+
   it("stores one image with the fields the client sends and serves the file", async () => {
     running = await startServer();
     tracker = trackTempFiles();

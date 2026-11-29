@@ -21,6 +21,7 @@ No setup is required. Copy `.env.example` to `.env` only when you want to change
 - `DATABASE_PATH` — SQLite file. Leave unset for an in-memory database that reseeds on every start.
 - `UPLOADS_PATH` — where uploaded images are stored. Default `server/uploads`. They are served by the API.
 - `CORS_ORIGIN` — comma-separated browser origins. Leave unset locally to allow any origin.
+- Sharing is limited to 30 posts a minute from one IP. Past that, the API answers 429 and does not save the image.
 - `VITE_VAPID_PUBLIC_KEY`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` — Web Push. If the private key is missing, a new post is still saved and push is skipped.
 
 Generate a VAPID key pair with `npx web-push generate-vapid-keys`.
