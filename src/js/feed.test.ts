@@ -474,6 +474,164 @@ describe("loadDataAndUpdate", () => {
   });
 });
 
+describe("camera capture", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearPostForm();
+    const video = document.getElementById("player") as HTMLVideoElement;
+    video.srcObject = null;
+    video.style.display = "";
+    (document.getElementById("canvas") as HTMLCanvasElement).style.display = "";
+    (document.getElementById("capture-btn") as HTMLButtonElement).style.display = "";
+  });
+
+  function stubCamera(width: number, height: number) {
+    const video = document.getElementById("player") as HTMLVideoElement;
+    Object.defineProperty(video, "videoWidth", { configurable: true, get: () => width });
+    Object.defineProperty(video, "videoHeight", { configurable: true, get: () => height });
+    const stop = vi.fn();
+    video.srcObject = { getVideoTracks: () => [{ stop }] } as unknown as MediaStream;
+    return { video, stop };
+  }
+
+  it("does not draw or stop the camera when no frame is available yet", () => {
+    const { video, stop } = stubCamera(0, 480);
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    const drawImage = vi.fn();
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(canvas, "toDataURL").mockReturnValue("data:image/png;base64,YQ==");
+
+    video.style.display = "block";
+    (document.getElementById("capture-btn") as HTMLButtonElement).style.display = "inline";
+
+    document.getElementById("capture-btn")!.click();
+
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(video.style.display).toBe("block");
+    expect((document.getElementById("capture-btn") as HTMLButtonElement).style.display).toBe(
+      "inline",
+    );
+    expect(document.getElementById("image-picker")!.hasAttribute("data-image-ready")).toBe(false);
+  });
+
+  it("draws the current frame at the canvas width and then stops the camera", () => {
+    const { video, stop } = stubCamera(640, 480);
+    const canvas = document.getElementById("canvas") as HTMLCanvasElement;
+    canvas.width = 320;
+    const drawImage = vi.fn();
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(canvas, "toDataURL").mockReturnValue("data:image/png;base64,YQ==");
+
+    document.getElementById("capture-btn")!.click();
+
+    expect(drawImage).toHaveBeenCalledWith(video, 0, 0, 320, 240);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(video.style.display).toBe("none");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
+  });
+});
+
+describe("picked image is ready before Post", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearPostForm();
+  });
+
+  function delayToBlob() {
+    const releases: Array<(blob: Blob | null) => void> = [];
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 8, height: 8 }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      if (callback) releases.push(callback);
+    });
+    return releases;
+  }
+
+  function pickFile(name: string) {
+    const picker = document.getElementById("image-picker") as HTMLInputElement;
+    const file = new File([name], name, { type: "image/jpeg" });
+    const fileList = Object.assign([file], { item: (i: number) => fileList[i] ?? null });
+    Object.defineProperty(picker, "files", { configurable: true, get: () => fileList });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  it("posts the oriented file when Post is clicked before toBlob finishes", async () => {
+    const releases = delayToBlob();
+    pickFile("photo.jpg");
+
+    (document.getElementById("title") as HTMLInputElement).value = "Fast Post";
+    (document.getElementById("location") as HTMLInputElement).value = "Lisbon, PT";
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const alertSpy = vi.fn();
+    vi.stubGlobal("alert", alertSpy);
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    releases[0](new Blob(["oriented"], { type: "image/jpeg" }));
+
+    await vi.waitFor(() => {
+      expect(fetchSpy.mock.calls.some((call) => call[1]?.method === "POST")).toBe(true);
+    });
+    const post = fetchSpy.mock.calls.find((call) => call[1]?.method === "POST");
+    const body = post?.[1].body as FormData;
+    const file = body.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect(await (file as Blob).text()).toBe("oriented");
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newest file when an earlier toBlob finishes last", async () => {
+    const releases = delayToBlob();
+    pickFile("first.jpg");
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    pickFile("second.jpg");
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+
+    releases[1](new Blob(["second"], { type: "image/jpeg" }));
+    releases[0](new Blob(["first"], { type: "image/jpeg" }));
+    await vi.waitFor(() => {
+      expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe(
+        "true",
+      );
+    });
+
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    vi.stubGlobal("alert", vi.fn());
+    (document.getElementById("title") as HTMLInputElement).value = "Latest";
+    (document.getElementById("location") as HTMLInputElement).value = "Porto, PT";
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(fetchSpy.mock.calls.some((call) => call[1]?.method === "POST")).toBe(true);
+    });
+    const post = fetchSpy.mock.calls.find((call) => call[1]?.method === "POST");
+    const body = post?.[1].body as FormData;
+    const file = body.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect(await (file as Blob).text()).toBe("second");
+  });
+});
+
 describe("create-post modal", () => {
   it("shows #create-post on open and sets display:none after close", async () => {
     const modal = document.getElementById("create-post") as HTMLDivElement;

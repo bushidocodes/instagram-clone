@@ -34,7 +34,34 @@ function markImageReady(ready: boolean): void {
   if (ready) imagePicker.setAttribute("data-image-ready", "true");
   else imagePicker.removeAttribute("data-image-ready");
 }
+
 let picture: Blob | undefined;
+let pictureToken = 0;
+let pictureReady: Promise<void> = Promise.resolve();
+
+function settlePicture(token: number, next: Blob | undefined): void {
+  if (token !== pictureToken) return;
+  picture = next;
+  markImageReady(Boolean(next));
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), type, quality);
+  });
+}
+
+async function waitForChosenPicture(): Promise<void> {
+  let pending: Promise<void>;
+  do {
+    pending = pictureReady;
+    await pending;
+  } while (pending !== pictureReady);
+}
 
 const locationButton = document.querySelector("#location-btn") as HTMLButtonElement;
 const locationLoader = document.querySelector("#location-loader") as HTMLDivElement;
@@ -120,6 +147,10 @@ async function initializeMedia() {
 }
 
 captureButton.addEventListener("click", () => {
+  // videoWidth stays 0 until a frame arrives. Dividing by it makes the draw
+  // height Infinity, and the camera tracks used to stop only after that draw.
+  if (!videoPlayer.videoWidth) return;
+
   canvasElement.style.display = "block";
   videoPlayer.style.display = "none";
   captureButton.style.display = "none";
@@ -132,34 +163,38 @@ captureButton.addEventListener("click", () => {
     videoPlayer.videoHeight / (videoPlayer.videoWidth / canvasElement.width),
   );
   (videoPlayer.srcObject as MediaStream).getVideoTracks().forEach((track) => track.stop());
-  picture = dataURItoBlob(canvasElement.toDataURL());
-  markImageReady(true);
+  const token = ++pictureToken;
+  pictureReady = Promise.resolve();
+  settlePicture(token, dataURItoBlob(canvasElement.toDataURL()));
 });
 
-imagePicker.addEventListener("change", async (event) => {
-  const file = (event.target as HTMLInputElement).files![0];
+imagePicker.addEventListener("change", (event) => {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  const token = ++pictureToken;
+  picture = undefined;
   markImageReady(false);
-  if (!file) return;
+  if (!file) {
+    pictureReady = Promise.resolve();
+    return;
+  }
+
   // CSS background-image ignores EXIF orientation, so bake the rotation into
   // the pixels now by drawing through a canvas with imageOrientation applied.
-  try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const offscreen = document.createElement("canvas");
-    offscreen.width = bitmap.width;
-    offscreen.height = bitmap.height;
-    offscreen.getContext("2d")!.drawImage(bitmap, 0, 0);
-    offscreen.toBlob(
-      (blob) => {
-        picture = blob ?? undefined;
-        markImageReady(Boolean(picture));
-      },
-      file.type || "image/jpeg",
-      0.92,
-    );
-  } catch {
-    picture = file;
-    markImageReady(true);
-  }
+  // toBlob is async — Post waits on pictureReady instead of reading `picture` early.
+  pictureReady = (async () => {
+    let next: Blob | undefined;
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const offscreen = document.createElement("canvas");
+      offscreen.width = bitmap.width;
+      offscreen.height = bitmap.height;
+      offscreen.getContext("2d")!.drawImage(bitmap, 0, 0);
+      next = (await canvasToBlob(offscreen, file.type || "image/jpeg", 0.92)) ?? undefined;
+    } catch {
+      next = file;
+    }
+    settlePicture(token, next);
+  })();
 });
 
 let closeHideTimer: number | undefined;
@@ -428,13 +463,16 @@ async function submitPostViaSyncManager(): Promise<boolean> {
 export function clearPostForm() {
   titleInput.value = "";
   locationInput.value = "";
+  pictureToken += 1;
   picture = undefined;
+  pictureReady = Promise.resolve();
   imagePicker.value = "";
   markImageReady(false);
 }
 
 form.addEventListener("submit", async (evt) => {
   evt.preventDefault();
+  await waitForChosenPicture();
   if (titleInput.value.trim() === "" || locationInput.value.trim() === "") {
     alert("Please enter valid data!");
     return;
