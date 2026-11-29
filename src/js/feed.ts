@@ -1,5 +1,5 @@
 import { POSTS_URL, STORE_POST_DATA_URL } from "./config.js";
-import { dataURItoBlob, getItems, writeItem } from "./utils.js";
+import { dataURItoBlob, getItems, replaceItems, writeItem } from "./utils.js";
 
 declare global {
   interface Window {
@@ -299,6 +299,25 @@ function postsFromPayload(data: unknown): PostCard[] {
   return [];
 }
 
+function hasCacheId(post: unknown): post is PostCard & { id: string | number } {
+  if (!post || typeof post !== "object") return false;
+  const id = (post as { id?: unknown }).id;
+  if (typeof id === "string") return id.length > 0;
+  if (typeof id === "number") return Number.isFinite(id);
+  return false;
+}
+
+// Called only after the response parsed. Records without an id are skipped so
+// one of them cannot abort the write, and the clear shares the puts' transaction.
+async function persistPosts(posts: PostCard[]): Promise<void> {
+  if (!("indexedDB" in window)) return;
+  try {
+    await replaceItems("posts", posts.filter(hasCacheId));
+  } catch {
+    // The live feed is already decided. A cache write must not look like an outage.
+  }
+}
+
 // Prefer the live feed, then IDB, then a small local sample so a down API or
 // an offline demo still shows something rather than a blank page.
 export async function loadDataAndUpdate(): Promise<void> {
@@ -326,6 +345,7 @@ export async function loadDataAndUpdate(): Promise<void> {
     } else {
       setFeedStatus("No moments yet — tap + to share one.", "empty");
     }
+    await persistPosts(network.posts);
     return;
   }
 

@@ -333,6 +333,79 @@ describe("loadDataAndUpdate", () => {
     expect(status.dataset.kind).toBe("empty");
   });
 
+  it("treats a null feed as empty and replaces the cache with that empty list", async () => {
+    await writeItem("posts", {
+      id: "old",
+      image: "http://example.com/old.jpg",
+      title: "Old Post",
+      location: "Paris, FR",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response("null", { status: 200, headers: { "Content-Type": "application/json" } }),
+        ),
+    );
+
+    await loadDataAndUpdate();
+
+    expect(document.querySelectorAll("#shared-moments .shared-moment-card")).toHaveLength(0);
+    const status = document.getElementById("feed-status")!;
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toMatch(/no moments yet/i);
+    expect(status.dataset.kind).toBe("empty");
+    expect(status.textContent).not.toMatch(/unavailable/i);
+    expect(await getItems("posts")).toEqual([]);
+  });
+
+  it("seeds the offline cache from a live feed and skips records without an id", async () => {
+    await writeItem("posts", {
+      id: "stale",
+      image: "http://example.com/stale.jpg",
+      title: "Stale Post",
+      location: "Rome, IT",
+    });
+    const data = [
+      { id: "p1", image: "http://example.com/a.jpg", title: "Kept", location: "London, UK" },
+      { image: "http://example.com/b.jpg", title: "No id", location: "Paris, FR" },
+      { id: "", image: "http://example.com/c.jpg", title: "Blank id", location: "Oslo, NO" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(data), { status: 200 })),
+    );
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("Kept");
+    const cached = (await getItems("posts")) as Array<{ id: string; title: string }>;
+    expect(cached.map((post) => post.id)).toEqual(["p1"]);
+    expect(cached[0].title).toBe("Kept");
+  });
+
+  it("keeps cached posts when a 200 body is not valid JSON", async () => {
+    await writeItem("posts", {
+      id: "c1",
+      image: "http://example.com/cached.jpg",
+      title: "Cached Post",
+      location: "Berlin, DE",
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not-json", { status: 200 })));
+
+    await loadDataAndUpdate();
+
+    const cards = document.querySelectorAll("#shared-moments .shared-moment-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Cached Post");
+    expect((await getItems("posts")) as Array<{ id: string }>).toEqual([
+      expect.objectContaining({ id: "c1", title: "Cached Post" }),
+    ]);
+  });
+
   it("shows sample moments and an error status when the live feed 404s and IDB is empty", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not found", { status: 404 })));
 
