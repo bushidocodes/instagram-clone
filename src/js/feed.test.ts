@@ -112,18 +112,17 @@ describe("form submit — SW routing", () => {
     await loadPicture();
     (document.getElementById("title") as HTMLInputElement).value = "Test Post";
     (document.getElementById("location") as HTMLInputElement).value = "Tokyo, JP";
+    document.getElementById("toast-message")!.textContent = "";
+    document.getElementById("confirmation-toast")!.classList.remove("visible");
+    (document.getElementById("create-post") as HTMLElement).style.display = "block";
+    await deleteItems("sync-posts");
     vi.stubGlobal("alert", vi.fn());
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    // Undo any navigator.serviceWorker injection
-    Object.defineProperty(globalThis.navigator, "serviceWorker", {
-      value: undefined,
-      configurable: true,
-      writable: true,
-    });
+    Reflect.deleteProperty(globalThis.navigator, "serviceWorker");
   });
 
   it("calls fetch (submitPost path) when no active SW registration", async () => {
@@ -147,6 +146,7 @@ describe("form submit — SW routing", () => {
     expect(body.get("rawLocationLat")).toBe("0");
     expect(body.get("rawLocationLng")).toBe("0");
     expect(typeof body.get("id")).toBe("string");
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("");
   });
 
   it("shows the API error when the upload is rejected", async () => {
@@ -176,10 +176,63 @@ describe("form submit — SW routing", () => {
       );
     });
     expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
     const postsCalls = fetchSpy.mock.calls.filter(
       (call) => call[0] === "http://localhost:1340/posts" && call[1]?.method !== "POST",
     );
     expect(postsCalls).toHaveLength(0);
+  });
+
+  it("a 500 leaves the title filled and does not show the sync toast", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "Internal Server Error" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe("Internal Server Error");
+    });
+    expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    expect(document.getElementById("toast-message")!.textContent).not.toBe(
+      "Your Post was saved for syncing!",
+    );
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(await getItems("sync-posts")).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 400));
+    expect((document.getElementById("create-post") as HTMLElement).style.display).not.toBe("none");
+  });
+
+  it("a rejected fetch leaves the title filled and does not promise a later sync", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe(
+        "Could not share that moment.",
+      );
+    });
+    expect(document.getElementById("toast-message")!.textContent).not.toBe(
+      "Your Post was saved for syncing!",
+    );
+    expect((document.getElementById("title") as HTMLInputElement).value).toBe("Test Post");
+    expect((document.getElementById("location") as HTMLInputElement).value).toBe("Tokyo, JP");
+    expect(document.getElementById("image-picker")!.getAttribute("data-image-ready")).toBe("true");
+    expect(await getItems("sync-posts")).toHaveLength(0);
   });
 
   it("calls sync.register (SyncManager path) when SW is active", async () => {

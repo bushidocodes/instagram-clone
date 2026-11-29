@@ -194,6 +194,9 @@ test("a non-image file is rejected with the API error and no post is created", a
   const toast = page.locator("#confirmation-toast");
   await expect(toast).toBeVisible();
   await expect(toast).toContainText("Only JPEG, PNG, and WebP images are allowed");
+  await expect(page.locator("#create-post")).toBeVisible();
+  await expect(page.locator("#title")).toHaveValue("Not a photo");
+  await expect(page.locator("#location")).toHaveValue("Oakland, CA");
   await expect(page.locator("#shared-moments").getByText("Not a photo")).toHaveCount(0);
 
   const posts = await postsFromApi(page.request);
@@ -226,6 +229,9 @@ test("an oversized file is rejected with the API error and no post is created", 
     const toast = page.locator("#confirmation-toast");
     await expect(toast).toBeVisible();
     await expect(toast).toContainText("File is too large");
+    await expect(page.locator("#create-post")).toBeVisible();
+    await expect(page.locator("#title")).toHaveValue("Too big");
+    await expect(page.locator("#location")).toHaveValue("Oakland, CA");
     await expect(page.locator("#shared-moments").getByText("Too big")).toHaveCount(0);
 
     const posts = await postsFromApi(page.request);
@@ -234,6 +240,42 @@ test("an oversized file is rejected with the API error and no post is created", 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a 400 from the API keeps the form and shows an error", async ({ page }) => {
+  await page.route("**/posts", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    return route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "Title and location are required" }),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#shared-moments .shared-moment-card")).toHaveCount(3);
+
+  await openShareForm(page);
+  await chooseImage(page, PHOTO);
+  await page.locator("#title").fill("Kept title");
+  await page.locator("#location").fill("Kept place");
+
+  const posted = page.waitForResponse(
+    (response) => response.url().endsWith("/posts") && response.request().method() === "POST",
+  );
+  await page.locator("#post-btn").click();
+  expect((await posted).status()).toBe(400);
+
+  const toast = page.locator("#confirmation-toast");
+  await expect(toast).toBeVisible();
+  await expect(toast).toContainText("Title and location are required");
+  await expect(page.locator("#create-post")).toBeVisible();
+  await expect(page.locator("#title")).toHaveValue("Kept title");
+  await expect(page.locator("#location")).toHaveValue("Kept place");
+  await expect(page.locator("#image-picker")).toHaveAttribute("data-image-ready", "true");
+
+  const posts = await postsFromApi(page.request);
+  expect(posts).toHaveLength(3);
 });
 
 test("an empty feed shows that there are no moments yet", async ({ page }) => {
