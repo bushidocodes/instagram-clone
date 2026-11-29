@@ -12,6 +12,8 @@ Finally, run `pnpm start:dev` to start the UI and the API together. Visit [local
 
 `pnpm dev` starts only the UI. `pnpm serve:api` starts only the API. If the API is not running, the feed falls back to two sample cards.
 
+`pnpm test` runs the unit tests. `pnpm lint` checks formatting and lint rules, and `pnpm typecheck` type-checks the client and the API. `pnpm test:e2e` runs the browser tests against the production build, so run `pnpm build` before it.
+
 # Configuration
 
 No setup is required. Copy `.env.example` to `.env` only when you want to change a default. `VITE_*` values are baked into the client and are public. `VAPID_PRIVATE_KEY` is the only secret.

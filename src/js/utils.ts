@@ -1,15 +1,4 @@
-import { openDB } from "idb";
-
-const dbPromise = openDB("posts-store", 1, {
-  upgrade(db) {
-    if (!db.objectStoreNames.contains("posts")) {
-      db.createObjectStore("posts", { keyPath: "id" });
-    }
-    if (!db.objectStoreNames.contains("sync-posts")) {
-      db.createObjectStore("sync-posts", { keyPath: "id" });
-    }
-  },
-});
+import { dbPromise } from "./db.js";
 
 export async function writeItem(storeName: string, item: unknown): Promise<IDBValidKey> {
   return (await dbPromise).put(storeName, item);

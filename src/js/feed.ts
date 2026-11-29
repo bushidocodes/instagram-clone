@@ -1,4 +1,4 @@
-import { POSTS_URL, STORE_POST_DATA_URL } from "./config.js";
+import { API_SERVER, POSTS_URL, STORE_POST_DATA_URL } from "./config.js";
 import { dataURItoBlob, getItems, writeItem } from "./utils.js";
 
 declare global {
@@ -39,6 +39,7 @@ let picture: Blob | undefined;
 const locationButton = document.querySelector("#location-btn") as HTMLButtonElement;
 const locationLoader = document.querySelector("#location-loader") as HTMLDivElement;
 let fetchedLocation = { lat: 0, lng: 0 };
+const LOCATION_LOOKUP_FAILED = "Couldn't look up that place. Enter it manually.";
 
 locationButton.addEventListener("click", () => {
   if (!("geolocation" in navigator)) return;
@@ -57,7 +58,9 @@ locationButton.addEventListener("click", () => {
           `https://nominatim.openstreetmap.org/reverse?format=json&lat=${fetchedLocation.lat}&lon=${fetchedLocation.lng}`,
           { headers: { "Accept-Language": navigator.language || "en" } },
         );
-        if (res.ok) {
+        if (!res.ok) {
+          showToast(LOCATION_LOOKUP_FAILED);
+        } else {
           const data = await res.json();
           const addr = data.address || {};
           const place = addr.city || addr.town || addr.village || addr.suburb || addr.county || "";
@@ -65,11 +68,10 @@ locationButton.addEventListener("click", () => {
           locationInput.value = [place, region].filter(Boolean).join(", ");
         }
       } catch {
-        // geocoding failed — leave input empty so user can type manually
+        showToast(LOCATION_LOOKUP_FAILED);
       }
       locationButton.style.display = "inline";
       locationLoader.style.display = "none";
-      (document.querySelector("#manual-location") as HTMLElement).classList.add("is-focused");
     },
     () => {
       locationButton.style.display = "inline";
@@ -87,29 +89,7 @@ function initializeLocation() {
   }
 }
 
-/**
- * polyfill for navigator.mediaDevices.getUserMedia
- */
 async function initializeMedia() {
-  if (!("mediaDevices" in navigator)) {
-    (navigator as unknown as { mediaDevices: MediaDevices }).mediaDevices = {} as MediaDevices;
-  }
-
-  if (!("getUserMedia" in navigator.mediaDevices)) {
-    (navigator.mediaDevices as any).getUserMedia = (constraints: MediaStreamConstraints) => {
-      const getUserMedia =
-        (navigator as any).webkitGetUserMedia || (navigator as any).mozGetUserMedia;
-
-      if (!getUserMedia) {
-        return Promise.reject(new Error("getUserMedia is not implemented"));
-      }
-
-      return new Promise<MediaStream>((resolve, reject) =>
-        getUserMedia.call(navigator, constraints, resolve, reject),
-      );
-    };
-  }
-
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: true });
     videoPlayer.srcObject = stream;
@@ -228,13 +208,68 @@ interface PostCard {
   location: string;
 }
 
+const UNSAFE_IMAGE_CHARS = /[\s"'\\]/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 31 || code === 127) return true;
+  }
+  return false;
+}
+
+function apiOrigin(): string | null {
+  try {
+    return new URL(API_SERVER).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * URL safe to paint as a card background. Allows an https URL, a same-origin
+ * path, or an http URL on the configured API (local uploads are served from
+ * there). Anything else is dropped so a post cannot inject another scheme.
+ */
+export function safeCardImageUrl(image: unknown, pageOrigin?: string): string | null {
+  if (typeof image !== "string") return null;
+  const value = image.trim();
+  if (!value || hasControlChar(value) || UNSAFE_IMAGE_CHARS.test(value)) return null;
+
+  const origin = pageOrigin ?? globalThis.location?.origin ?? "";
+  const isPath = value.startsWith("/") && !value.startsWith("//");
+
+  if (isPath) {
+    if (!origin) return value;
+    try {
+      const url = new URL(value, origin);
+      if (url.origin !== origin || url.href.includes("\\") || url.href.includes('"')) return null;
+      return url.href;
+    } catch {
+      return null;
+    }
+  }
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.href.includes("\\") || url.href.includes('"')) return null;
+  if (url.protocol === "https:") return url.href;
+  if (url.protocol === "http:" && url.origin === apiOrigin()) return url.href;
+  return null;
+}
+
 function createCard(card: PostCard): void {
   const cardWrapper = document.createElement("div");
   cardWrapper.className = "shared-moment-card bg-white rounded-lg shadow-md overflow-hidden";
 
   const cardTitle = document.createElement("div");
   cardTitle.className = "card-image-area bg-cover bg-center bg-no-repeat bg-black flex items-end";
-  cardTitle.style.backgroundImage = `url(${card.image})`;
+  const imageUrl = safeCardImageUrl(card.image);
+  if (imageUrl) cardTitle.style.backgroundImage = `url("${imageUrl}")`;
 
   const cardTitleText = document.createElement("h2");
   cardTitleText.className = "p-3 text-white text-base font-medium drop-shadow";

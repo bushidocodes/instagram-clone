@@ -15,7 +15,7 @@
       "type": "chrome",
       "request": "launch",
       "name": "Launch Chrome against localhost",
-      "url": "http://localhost:1337",
+      "url": "http://localhost:1338",
       "webRoot": "${workspaceFolder}"
     }
   ]
