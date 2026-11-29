@@ -7,3 +7,13 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+declare module "*.js?raw" {
+  const source: string;
+  export default source;
+}
+
+declare module "*.ts?raw" {
+  const source: string;
+  export default source;
+}

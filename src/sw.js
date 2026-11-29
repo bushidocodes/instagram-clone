@@ -1,26 +1,14 @@
-import { openDB } from "idb";
 import { CacheableResponsePlugin } from "workbox-cacheable-response";
 import { ExpirationPlugin } from "workbox-expiration";
 import { matchPrecache, precacheAndRoute } from "workbox-precaching";
 import { registerRoute, setCatchHandler } from "workbox-routing";
 import { CacheFirst } from "workbox-strategies";
+import { dbPromise } from "./js/db.js";
+import { notificationOpenPath } from "./js/notification-url.js";
 import { syncQueuedPosts } from "./js/sync-posts.js";
 
 // Injected by vite-plugin-pwa at build time ([] in dev)
 precacheAndRoute(self.__WB_MANIFEST);
-
-// ─── IndexedDB ────────────────────────────────────────────────────────────────
-
-const dbPromise = openDB("posts-store", 1, {
-  upgrade(db) {
-    if (!db.objectStoreNames.contains("posts")) {
-      db.createObjectStore("posts", { keyPath: "id" });
-    }
-    if (!db.objectStoreNames.contains("sync-posts")) {
-      db.createObjectStore("sync-posts", { keyPath: "id" });
-    }
-  },
-});
 
 // ─── Caching strategies ───────────────────────────────────────────────────────
 
@@ -88,22 +76,19 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
-  const { notification } = event;
+  const notification = event.notification;
+  const target = notificationOpenPath(notification.data?.openUrl, self.location.origin);
+  notification.close();
   event.waitUntil(
     clients.matchAll().then((clientsArr) => {
       const client = clientsArr.find((c) => c.visibilityState === "visible");
       if (client) {
-        client.navigate(notification.data.openUrl);
-        client.focus();
-      } else {
-        clients.openWindow(notification.data.openUrl);
+        return client.navigate(target).then((navigated) => (navigated ?? client).focus());
       }
+      return clients.openWindow(target);
     }),
   );
-  notification.close();
 });
-
-self.addEventListener("notificationclose", () => {});
 
 // ─── Lifecycle ────────────────────────────────────────────────────────────────
 
