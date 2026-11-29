@@ -69,28 +69,93 @@ async function displayConfirmNotification() {
   }
 }
 
-async function configurePushSub() {
-  if (!("serviceWorker" in navigator)) return;
-  try {
-    const sw = await navigator.serviceWorker.ready;
-    const existingSub = await sw.pushManager.getSubscription();
-    if (existingSub !== null) return;
+function showNotificationError(error: unknown): void {
+  const message =
+    error instanceof Error && error.message ? error.message : "Could not enable notifications";
+  const toast = document.querySelector<HTMLDivElement>("#confirmation-toast");
+  const msg = document.querySelector<HTMLSpanElement>("#toast-message");
+  if (toast && msg) {
+    msg.textContent = message;
+    toast.classList.add("visible");
+    window.setTimeout(() => toast.classList.remove("visible"), 3000);
+    return;
+  }
+  alert(message);
+}
 
-    const newSub = await sw.pushManager.subscribe({
+function revealNotificationButtons(
+  buttons: ArrayLike<HTMLElement> = enableNotificationsButtons,
+): void {
+  Array.from(buttons).forEach((btn) => {
+    btn.style.display = "inline-block";
+  });
+}
+
+function hideNotificationButtons(
+  buttons: ArrayLike<HTMLElement> = enableNotificationsButtons,
+): void {
+  Array.from(buttons).forEach((btn) => {
+    btn.style.display = "none";
+  });
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    if (typeof body?.error === "string" && body.error.trim()) return body.error;
+  } catch {
+    // The response was not JSON.
+  }
+  return fallback;
+}
+
+/** Subscribe when needed, then POST that subscription. Throws if the save does not succeed. */
+export async function configurePushSub(): Promise<void> {
+  if (!("serviceWorker" in navigator) || !navigator.serviceWorker) {
+    throw new Error("Service workers are unavailable, so notifications could not be enabled");
+  }
+  const sw = await navigator.serviceWorker.ready;
+  let subscription = await sw.pushManager.getSubscription();
+  if (!subscription) {
+    subscription = await sw.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY).buffer as ArrayBuffer,
     });
-    const res = await fetch(SUBSCRIPTIONS_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(newSub),
-    });
-    if (res.ok) displayConfirmNotification();
+  }
+  const res = await fetch(SUBSCRIPTIONS_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(subscription),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res, "Could not save the notification subscription"));
+  }
+}
+
+/**
+ * Hide the enable button only after the subscription POST succeeds.
+ * `confirm` is for a click. A reload retries the save without a new banner.
+ */
+export async function savePushSubscription(
+  buttons: ArrayLike<HTMLElement> = enableNotificationsButtons,
+  options?: { confirm?: boolean },
+): Promise<void> {
+  try {
+    await configurePushSub();
+  } catch (error) {
+    revealNotificationButtons(buttons);
+    showNotificationError(error);
+    return;
+  }
+  hideNotificationButtons(buttons);
+  if (!options?.confirm) return;
+  try {
+    await displayConfirmNotification();
   } catch {
-    // push subscription failed or permission was denied
+    // The subscription is already saved. The confirm banner is optional.
   }
 }
 
@@ -116,17 +181,26 @@ export function updateNotificationButtonVisibility(
 
 async function askForNotificationPermission() {
   const permission = await Notification.requestPermission();
-  updateNotificationButtonVisibility();
-  if (permission === "granted") {
-    configurePushSub();
+  if (permission !== "granted") {
+    updateNotificationButtonVisibility();
+    return;
   }
+  await savePushSubscription(enableNotificationsButtons, { confirm: true });
 }
 
 if ("Notification" in window) {
   enableNotificationsButtons.forEach((btn) => {
-    btn.addEventListener("click", askForNotificationPermission);
+    btn.addEventListener("click", () => {
+      void askForNotificationPermission();
+    });
   });
-  updateNotificationButtonVisibility();
+  if (Notification.permission === "granted") {
+    // Stay visible until the POST succeeds. A granted permission is not a saved subscription.
+    revealNotificationButtons();
+    void savePushSubscription();
+  } else {
+    updateNotificationButtonVisibility();
+  }
 }
 
 if ("serviceWorker" in navigator) {

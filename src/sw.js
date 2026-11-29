@@ -4,7 +4,7 @@ import { ExpirationPlugin } from "workbox-expiration";
 import { matchPrecache, precacheAndRoute } from "workbox-precaching";
 import { registerRoute, setCatchHandler } from "workbox-routing";
 import { CacheFirst } from "workbox-strategies";
-import { STORE_POST_DATA_URL } from "./js/config.js";
+import { syncQueuedPosts } from "./js/sync-posts.js";
 
 // Injected by vite-plugin-pwa at build time ([] in dev)
 precacheAndRoute(self.__WB_MANIFEST);
@@ -55,25 +55,9 @@ setCatchHandler(async ({ event }) => {
 
 // ─── Background Sync ─────────────────────────────────────────────────────────
 
-const UPLOAD_POSTS_URL = STORE_POST_DATA_URL;
-
 async function syncNewPosts() {
   const db = await dbPromise;
-  const posts = await db.getAll("sync-posts");
-  await Promise.all(
-    posts.map(async (post) => {
-      const postData = new FormData();
-      postData.append("id", post.id);
-      postData.append("title", post.title);
-      postData.append("location", post.location);
-      postData.append("rawLocationLat", post.rawLocation.lat);
-      postData.append("rawLocationLng", post.rawLocation.lng);
-      postData.append("file", post.picture, `${post.id}.png`);
-      const res = await fetch(UPLOAD_POSTS_URL, { method: "POST", body: postData });
-      if (!res.ok) throw new Error(res.statusText);
-      await db.delete("sync-posts", post.id);
-    }),
-  );
+  await syncQueuedPosts(db);
   // Notify all open clients to refresh the feed
   const allClients = await clients.matchAll();
   for (const client of allClients) {

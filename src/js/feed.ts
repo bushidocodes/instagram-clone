@@ -363,7 +363,19 @@ export async function loadDataAndUpdate(): Promise<void> {
 
 void loadDataAndUpdate();
 
-async function submitPost() {
+const SHARE_FAILED = "Could not share that moment.";
+
+async function shareErrorMessage(res: Response): Promise<string> {
+  try {
+    const body = (await res.json()) as { error?: unknown };
+    if (typeof body?.error === "string" && body.error.trim()) return body.error;
+  } catch {
+    // The response was not JSON. The generic message still tells the user it failed.
+  }
+  return SHARE_FAILED;
+}
+
+async function submitPost(): Promise<boolean> {
   const id = new Date().toISOString();
   const postData = new FormData();
   postData.append("id", id);
@@ -376,24 +388,20 @@ async function submitPost() {
   try {
     const res = await fetch(STORE_POST_DATA_URL, { method: "POST", body: postData });
     if (!res.ok) {
-      let message = "Could not share that moment.";
-      try {
-        const body = (await res.json()) as { error?: unknown };
-        if (typeof body?.error === "string" && body.error.trim()) message = body.error;
-      } catch {
-        // The response was not JSON. The generic message still tells the user it failed.
-      }
-      showToast(message);
-      return;
+      showToast(await shareErrorMessage(res));
+      return false;
     }
-    clearPostForm();
-    loadDataAndUpdate();
   } catch {
-    // network unavailable — post will sync on reconnect via Background Sync
+    // No active worker or no SyncManager, so a sync-posts row would never be sent.
+    // Keep the draft and do not claim it will sync later.
+    showToast(SHARE_FAILED);
+    return false;
   }
+  loadDataAndUpdate();
+  return true;
 }
 
-async function submitPostViaSyncManager() {
+async function submitPostViaSyncManager(): Promise<boolean> {
   const sw = await navigator.serviceWorker.ready;
   const post = {
     id: new Date().toISOString(),
@@ -404,11 +412,17 @@ async function submitPostViaSyncManager() {
   };
   try {
     await writeItem("sync-posts", post);
-    await (sw as any).sync.register("sync-new-posts");
-    showToast("Your Post was saved for syncing!");
   } catch {
-    // sync registration failed — post remains in IDB and will retry
+    showToast(SHARE_FAILED);
+    return false;
   }
+  try {
+    await (sw as any).sync.register("sync-new-posts");
+  } catch {
+    // The post is already in sync-posts. The next visit registers this tag again.
+  }
+  showToast("Your Post was saved for syncing!");
+  return true;
 }
 
 export function clearPostForm() {
@@ -429,17 +443,20 @@ form.addEventListener("submit", async (evt) => {
     alert("Please capture or pick an image!");
     return;
   }
-  closeCreatePostModal();
 
   const swReg =
-    "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration() : undefined;
+    "serviceWorker" in navigator && navigator.serviceWorker
+      ? await navigator.serviceWorker.getRegistration()
+      : undefined;
 
-  if (swReg?.active && "SyncManager" in window) {
-    await submitPostViaSyncManager();
-  } else {
-    await submitPost();
-  }
+  const saved =
+    swReg?.active && "SyncManager" in window
+      ? await submitPostViaSyncManager()
+      : await submitPost();
+  if (!saved) return;
+
   clearPostForm();
+  closeCreatePostModal();
 });
 
 if ("serviceWorker" in navigator) {
