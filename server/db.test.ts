@@ -40,8 +40,37 @@ describe("openDatabase", () => {
       "Evening on the waterfront",
     ]);
 
+    first.db
+      .prepare(
+        `INSERT INTO posts (id, title, location, image, raw_lat, raw_lng, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "only-this-process",
+        "Gone after a restart",
+        "Nowhere",
+        "/src/images/sf-boat.jpg",
+        null,
+        null,
+        "2024-06-01T00:00:00.000Z",
+      );
+
     first.db.close();
     second.db.close();
+
+    const restarted = openDatabase();
+    const restartedTitles = (
+      restarted.db.prepare("SELECT title FROM posts ORDER BY created_at").all() as Array<{
+        title: string;
+      }>
+    ).map((row) => row.title);
+    expect(restarted.seeded).toBe(true);
+    expect(restartedTitles).toEqual([
+      "Sailboats at the pier",
+      "A walk downtown",
+      "Evening on the waterfront",
+    ]);
+    restarted.db.close();
   });
 
   it("points each seed image at a file already in the repo", () => {

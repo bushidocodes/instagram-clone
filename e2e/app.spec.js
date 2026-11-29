@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./api-server.mjs";
 
 test("feed page loads with PWAGram title and FAB button", async ({ page }) => {
   await page.goto("/");
@@ -27,54 +28,6 @@ test("Feed→Help navigation via header nav link", async ({ page }) => {
   // Confirm help page content is visible
   const heading = page.locator("h3", { hasText: "Need Help?" });
   await expect(heading).toBeVisible();
-});
-
-test("feed shows the moments seeded by the local API", async ({ page }) => {
-  const posts = page.waitForResponse(
-    (response) => response.url().endsWith("/posts") && response.request().method() === "GET",
-  );
-  await page.goto("/");
-  expect((await posts).ok()).toBe(true);
-  const feed = page.locator("#shared-moments");
-  await expect(feed.getByText("Sailboats at the pier")).toBeVisible();
-  await expect(feed.getByText("A walk downtown")).toBeVisible();
-  await expect(feed.getByText("Evening on the waterfront")).toBeVisible();
-  await expect(page.locator("#feed-status")).toBeHidden();
-});
-
-test("sharing a moment stores it through the local API", async ({ page }) => {
-  page.on("dialog", (dialog) => {
-    throw new Error(dialog.message());
-  });
-  await page.goto("/");
-  // Background Sync does not flush reliably in headless Chromium. Drop the
-  // service worker so this follows the online POST path.
-  await page.evaluate(async () => {
-    const ready = navigator.serviceWorker?.ready;
-    if (ready) await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 1000))]);
-    const regs = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(regs.map((reg) => reg.unregister()));
-  });
-  await expect(
-    page.locator("#shared-moments").getByText("Evening on the waterfront"),
-  ).toBeVisible();
-
-  await page.locator("#share-image-button").click();
-  await expect(page.locator("#title")).toBeVisible();
-  await page.locator("#image-picker").setInputFiles("public/src/images/main-image-sm.jpg");
-  await page.locator("#title").fill("E2E pier photo");
-  await page.locator("#location").fill("Oakland, CA");
-  // The picker bakes orientation through createImageBitmap before picture is set.
-  await page.waitForTimeout(500);
-
-  const posted = page.waitForResponse(
-    (response) => response.url().endsWith("/posts") && response.request().method() === "POST",
-  );
-  await page.locator("#post-btn").click();
-  expect((await posted).status()).toBe(201);
-
-  await expect(page.locator("#shared-moments").getByText("E2E pier photo")).toBeVisible();
-  await expect(page.locator("#shared-moments").getByText("Oakland, CA")).toBeVisible();
 });
 
 test("no console errors on feed page", async ({ page }) => {

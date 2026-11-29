@@ -29,6 +29,11 @@ const canvasElement = document.querySelector("#canvas") as HTMLCanvasElement;
 const captureButton = document.querySelector("#capture-btn") as HTMLButtonElement;
 const imagePicker = document.querySelector("#image-picker") as HTMLInputElement;
 const imagePickerArea = document.querySelector("#pick-image") as HTMLDivElement;
+
+function markImageReady(ready: boolean): void {
+  if (ready) imagePicker.setAttribute("data-image-ready", "true");
+  else imagePicker.removeAttribute("data-image-ready");
+}
 let picture: Blob | undefined;
 
 const locationButton = document.querySelector("#location-btn") as HTMLButtonElement;
@@ -128,10 +133,12 @@ captureButton.addEventListener("click", () => {
   );
   (videoPlayer.srcObject as MediaStream).getVideoTracks().forEach((track) => track.stop());
   picture = dataURItoBlob(canvasElement.toDataURL());
+  markImageReady(true);
 });
 
 imagePicker.addEventListener("change", async (event) => {
   const file = (event.target as HTMLInputElement).files![0];
+  markImageReady(false);
   if (!file) return;
   // CSS background-image ignores EXIF orientation, so bake the rotation into
   // the pixels now by drawing through a canvas with imageOrientation applied.
@@ -144,12 +151,14 @@ imagePicker.addEventListener("change", async (event) => {
     offscreen.toBlob(
       (blob) => {
         picture = blob ?? undefined;
+        markImageReady(Boolean(picture));
       },
       file.type || "image/jpeg",
       0.92,
     );
   } catch {
     picture = file;
+    markImageReady(true);
   }
 });
 
@@ -345,7 +354,18 @@ async function submitPost() {
   postData.append("rawLocationLng", String(fetchedLocation.lng));
 
   try {
-    await fetch(STORE_POST_DATA_URL, { method: "POST", body: postData });
+    const res = await fetch(STORE_POST_DATA_URL, { method: "POST", body: postData });
+    if (!res.ok) {
+      let message = "Could not share that moment.";
+      try {
+        const body = (await res.json()) as { error?: unknown };
+        if (typeof body?.error === "string" && body.error.trim()) message = body.error;
+      } catch {
+        // The response was not JSON. The generic message still tells the user it failed.
+      }
+      showToast(message);
+      return;
+    }
     clearPostForm();
     loadDataAndUpdate();
   } catch {
@@ -376,6 +396,7 @@ export function clearPostForm() {
   locationInput.value = "";
   picture = undefined;
   imagePicker.value = "";
+  markImageReady(false);
 }
 
 form.addEventListener("submit", async (evt) => {

@@ -55,7 +55,9 @@ async function loadPicture(): Promise<void> {
   const fileList = Object.assign([file], { item: (i: number) => fileList[i] ?? null });
   Object.defineProperty(picker, "files", { get: () => fileList, configurable: true });
   picker.dispatchEvent(new Event("change", { bubbles: true }));
-  await new Promise((r) => setTimeout(r, 300));
+  await vi.waitFor(() => {
+    expect(picker.getAttribute("data-image-ready")).toBe("true");
+  });
 }
 
 // ─── clearPostForm ────────────────────────────────────────────────────────────
@@ -145,6 +147,39 @@ describe("form submit — SW routing", () => {
     expect(body.get("rawLocationLat")).toBe("0");
     expect(body.get("rawLocationLng")).toBe("0");
     expect(typeof body.get("id")).toBe("string");
+  });
+
+  it("shows the API error when the upload is rejected", async () => {
+    Object.defineProperty(globalThis.navigator, "serviceWorker", {
+      value: {
+        getRegistration: vi.fn().mockResolvedValue(undefined),
+        addEventListener: vi.fn(),
+      },
+      configurable: true,
+      writable: true,
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Only JPEG, PNG, and WebP images are allowed" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    document
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById("toast-message")!.textContent).toBe(
+        "Only JPEG, PNG, and WebP images are allowed",
+      );
+    });
+    expect(document.getElementById("confirmation-toast")!.classList.contains("visible")).toBe(true);
+    const postsCalls = fetchSpy.mock.calls.filter(
+      (call) => call[0] === "http://localhost:1340/posts" && call[1]?.method !== "POST",
+    );
+    expect(postsCalls).toHaveLength(0);
   });
 
   it("calls sync.register (SyncManager path) when SW is active", async () => {
