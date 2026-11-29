@@ -36,3 +36,15 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Install function dependencies
+        working-directory: functions
+        run: pnpm install --frozen-lockfile
+
+      - name: Check Cloud Functions
+        working-directory: functions
+        run: node --check index.js
+
+      - name: Test Cloud Functions
+        working-directory: functions
+        run: node --test

@@ -3,8 +3,11 @@
   "description": "Cloud Functions for Firebase",
   "type": "module",
   "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.0.0",

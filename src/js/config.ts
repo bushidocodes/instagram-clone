@@ -26,5 +26,7 @@ export const FIREBASE_FUNCTIONS_URL = stripTrailingSlash(
 );
 
 export const POSTS_URL = `${FIREBASE_DATABASE_URL}/posts.json`;
-export const SUBSCRIPTIONS_URL = `${FIREBASE_DATABASE_URL}/subscriptions.json`;
+// Subscriptions are written by the saveSubscription function. Database rules
+// deny client reads and writes of /subscriptions.
+export const SUBSCRIPTIONS_URL = `${FIREBASE_FUNCTIONS_URL}/saveSubscription`;
 export const STORE_POST_DATA_URL = `${FIREBASE_FUNCTIONS_URL}/storePostData`;

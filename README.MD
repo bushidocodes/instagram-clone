@@ -22,6 +22,9 @@ these are secrets except `VAPID_PRIVATE_KEY`:
   these at build time.
 - **Cloud Functions** — copy `functions/.env.example` to `functions/.env` and
   set the VAPID key pair and Firebase project coordinates. The Firebase CLI
-  loads this file automatically.
+  loads this file automatically. Deployed functions use Application Default
+  Credentials (the runtime service account) and do not read a key file. For
+  the local emulator, set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute
+  path of a service-account JSON file and keep that file out of git.
 
 Generate a VAPID key pair with `npx web-push generate-vapid-keys`.

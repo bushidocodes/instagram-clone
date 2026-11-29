@@ -1,0 +1,12 @@
+{
+  "rules": {
+    "posts": {
+      ".read": true,
+      ".write": false
+    },
+    "subscriptions": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}
