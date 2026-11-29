@@ -236,6 +236,45 @@ test("an oversized file is rejected with the API error and no post is created", 
   }
 });
 
+test("an empty feed shows that there are no moments yet", async ({ page }) => {
+  await page.route("**/posts", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: "[]",
+    });
+  });
+
+  await page.goto("/");
+
+  const status = page.locator("#feed-status");
+  await expect(status).toBeVisible();
+  await expect(status).toContainText("No moments yet");
+  await expect(status).toHaveAttribute("data-kind", "empty");
+  await expect(page.locator("#shared-moments .shared-moment-card")).toHaveCount(0);
+});
+
+test("the first visit stores the feed before the service worker controls the page", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL: "http://127.0.0.1:1338",
+    serviceWorkers: "allow",
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto("/");
+    await expect(
+      page.locator("#shared-moments").getByText("Evening on the waterfront"),
+    ).toBeVisible();
+    await expect.poll(() => cachedPostCount(page)).toBe(3);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
 test("after the feed has loaded, going offline still shows those moments", async ({ browser }) => {
   const context = await browser.newContext({
     baseURL: "http://127.0.0.1:1338",
@@ -247,7 +286,8 @@ test("after the feed has loaded, going offline still shows those moments", async
     const feed = page.locator("#shared-moments");
     await expect(feed.getByText("Sailboats at the pier")).toBeVisible();
     // The worker does not control the page that registered it. One online
-    // reload lets it cache the feed, which is what a later offline visit reads.
+    // reload lets it take control, which is what a later offline visit needs
+    // in order to serve the app shell. The posts themselves are cached by the page.
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload();
     await expect(feed.getByText("Evening on the waterfront")).toBeVisible();
