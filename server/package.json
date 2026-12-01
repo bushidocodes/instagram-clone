@@ -22,7 +22,7 @@
     "@types/busboy": "^1.5.4",
     "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
-    "@types/node": "^22.19.7",
+    "@types/node": "^26.6.6",
     "@types/web-push": "^3.6.4",
     "typescript": "^7.0.2"
   }
