@@ -16,7 +16,7 @@
     "express-rate-limit": "^8.7.5",
     "morgan": "^1.12.1",
     "tsx": "^4.23.15",
-    "web-push": "^3.6.7"
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/busboy": "^1.5.4",
