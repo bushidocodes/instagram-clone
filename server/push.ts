@@ -3,7 +3,7 @@
  * must not stop the others, and must not fail the post that was already saved.
  */
 
-import webpush from "web-push";
+import * as webpush from "web-push";
 import { DEFAULT_VAPID_PUBLIC_KEY } from "./config.ts";
 
 export interface PushSubscriptionRecord {
